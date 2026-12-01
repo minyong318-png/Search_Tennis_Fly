@@ -460,6 +460,24 @@ def _ns_suwon_id(key: str) -> str:
 def _ns_seongnam_id(key: str) -> str:
     return f"seongnam:{key}"
 
+
+def _crawl_seongnam_for_refresh() -> Dict[str, Any]:
+    if (os.getenv("SEONGNAM_COLLECTOR_MODE") or "").strip().lower() != "public_http":
+        return crawl_seongnam.crawl_seongnam()
+
+    # This is an existing inventory, not a fresh facility-discovery result.
+    # Close this read-only connection before making any source requests.
+    with psycopg.connect(os.environ["DATABASE_URL"], options="-c default_transaction_read_only=on") as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "select facility_id, title, location from public.facilities where facility_id like %s",
+                ("seongnam:%",),
+            )
+            seed = {str(fid).removeprefix("seongnam:"): {"title": title, "location": location}
+                    for fid, title, location in cur.fetchall()}
+    from crawl_seongnam_public import crawl_public
+    return crawl_public(seed)
+
 def _ns_anyang_id(key: str) -> str:
     return f"anyang:{key}"
 
@@ -825,9 +843,12 @@ def crawl_all() -> Tuple[Dict[str, Any], Dict[str, Dict[str, List[Any]]]]:
     if target in ("all", "seongnam"):
         set_crawl_exit_node("SEONGNAM", True)
         try:
-            out_sn = _stamp_crawl_result(run_crawler("seongnam", "isdc", crawl_seongnam.LIST_URL, crawl_seongnam.crawl_seongnam))
+            out_sn = _stamp_crawl_result(run_crawler("seongnam", "isdc", crawl_seongnam.LIST_URL, _crawl_seongnam_for_refresh))
         finally:
             set_crawl_exit_node("SEONGNAM", False)
+        if (out_sn.get("partial_failure")
+                or (out_sn.get("diagnostic") or {}).get("status") not in {"normal", "no_reservations"}):
+            LAST_FAILED_PREFIXES.add("seongnam:")
         for raw_fid, meta in (out_sn.get("facilities") or {}).items():
             facilities[_ns_seongnam_id(str(raw_fid))] = meta
         for raw_fid, daymap in (out_sn.get("availability") or {}).items():
@@ -917,6 +938,8 @@ def upsert_facilities_for_frontend(conn: psycopg.Connection, facilities: Dict[st
     ts = utcnow()
     rows = []
     for fid, v in facilities.items():
+        if isinstance(v, dict) and v.get("_preserve_facility_metadata"):
+            continue
         fid = str(fid)
         row_ts = ts
         if isinstance(v, dict):
@@ -1739,6 +1762,8 @@ def main() -> None:
     if protect_seongnam_cache:
         reason = "partial_failure"
         print(f"[SEONGNAM][SAFEGUARD] {reason}; keep existing seongnam cache")
+        if target == "seongnam":
+            raise RuntimeError("Seongnam crawl incomplete; existing cache preserved")
 
     anyang_slots = count_slots_for_prefix(availability, "anyang:")
     anyang_partial_failure = bool(getattr(crawl_anyang, "LAST_PARTIAL_FAILURE", False))
@@ -1884,12 +1909,20 @@ def main() -> None:
 
         if not cache_write_ok:
             print("[SUMMARY] alarms=0 (frontend cache write failed)")
+            if (target == "seongnam"
+                    and (os.getenv("SEONGNAM_COLLECTOR_MODE") or "").strip().lower() == "public_http"):
+                raise RuntimeError("Seongnam cache save failed; transaction rolled back")
             return
 
         if target == "goyang" and goyang_partial_failure:
             # Persist verified sibling sources, but keep the run red and avoid
             # sending alarms from an incomplete regional observation.
             raise RuntimeError("Goyang crawl incomplete; healthy sources saved, failed sources preserved")
+
+        if (target == "seongnam"
+                and (os.getenv("SEONGNAM_COLLECTOR_MODE") or "").strip().lower() == "public_http"
+                and any(fid.startswith("seongnam:") for fid in failed_ids)):
+            raise RuntimeError("Seongnam crawl incomplete; verified dates saved, unknown dates blocked")
 
         # 3) alarms preload
         alarms = load_alarms(conn)

@@ -25,18 +25,25 @@ jobs:
           & $python --version
           & $python -m pip install --upgrade pip
           & $python -m pip install -r requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Run Android Chrome refresh (Seongnam, 3 days)
+      - name: Verify Seongnam source validation and cache protection
+        shell: powershell
+        run: |
+          $python = "$env:LOCALAPPDATA\Programs\Python\Python311\python.exe"
+          if (-not (Test-Path $python)) { $python = "python" }
+          & $python -B -m unittest discover -s tests -p "test_seongnam*.py"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run public HTTP refresh (Seongnam, 3 days)
         shell: powershell
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          RUN_TARGET: "seongnam"
+          SEONGNAM_COLLECTOR_MODE: "public_http"
           SEONGNAM_DAYS_AHEAD: "2"
-          SEONGNAM_ANDROID_TIMEOUT_MS: "600000"
-          SEONGNAM_ANDROID_RUN_TIMEOUT: "900"
-          SEONGNAM_ANDROID_FETCH_TIMEOUT_MS: "10000"
-          SEONGNAM_ANDROID_CONCURRENCY: "16"
-          SEONGNAM_ANDROID_BATCH_SIZE: "120"
-          SEONGNAM_ANDROID_FETCH_RETRIES: "1"
+          PYTHONUNBUFFERED: "1"
+          CRAWL_DIAGNOSTICS_PATH: "logs/seongnam-diagnostics.jsonl"
           VAPID_PUBLIC_KEY: ${{ secrets.VAPID_PUBLIC_KEY }}
           VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
           VAPID_SUBJECT: ${{ secrets.VAPID_SUBJECT }}
@@ -45,4 +52,13 @@ jobs:
           if (-not (Test-Path $python)) {
             $python = "python"
           }
-          .\scripts\run_seongnam_android.ps1 -Python $python
+          & $python -B refresh_and_notify.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload source diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: seongnam-diagnostics
+          path: logs/seongnam-diagnostics.jsonl
+          if-no-files-found: ignore
