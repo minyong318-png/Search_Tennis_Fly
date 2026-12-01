@@ -413,7 +413,8 @@ update public.availability_cache
          when jsonb_array_length(slots_json) > 0 then 'available'
          else 'confirmed_empty'
        end
- where checked_at is null or availability_status = 'unknown';
+ where query_status = 'success'
+   and (checked_at is null or availability_status = 'unknown');
 
 create index if not exists idx_avcache_date on public.availability_cache(date_ymd);
 

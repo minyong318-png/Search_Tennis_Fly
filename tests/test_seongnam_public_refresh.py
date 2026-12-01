@@ -1,6 +1,8 @@
 import os
 import sys
 import unittest
+import re
+import sqlite3
 from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -9,6 +11,28 @@ import refresh_and_notify as refresh
 
 
 class SeongnamPublicRefreshTests(unittest.TestCase):
+    def test_schema_backfill_preserves_failed_unknown_units_and_their_last_check(self):
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute("attach database ':memory:' as public")
+        db.execute('create table public.availability_cache (facility_id text, slots_json text, '
+                   'query_status text, availability_status text, checked_at text, updated_at text)')
+        db.executemany('insert into public.availability_cache values (?, ?, ?, ?, ?, ?)', [
+            ('failed-empty', '[]', 'failed', 'unknown', None, 'failed-time'),
+            ('failed-old-slots', '[1]', 'failed', 'unknown', 'last-success', 'failed-time'),
+            ('legacy-empty', '[]', 'success', 'unknown', None, 'old-success'),
+            ('legacy-slots', '[1]', 'success', 'unknown', None, 'old-success'),
+        ])
+        sql = re.search(r'update public\.availability_cache\s+set checked_at[\s\S]+?;',
+                        refresh.SCHEMA_SQL, re.I).group()
+        db.execute(sql.replace('jsonb_typeof', 'json_type').replace('jsonb_array_length', 'json_array_length'))
+        self.assertEqual([
+            ('failed-empty', 'unknown', None),
+            ('failed-old-slots', 'unknown', 'last-success'),
+            ('legacy-empty', 'confirmed_empty', 'old-success'),
+            ('legacy-slots', 'available', 'old-success'),
+        ], db.execute('select facility_id,availability_status,checked_at from public.availability_cache order by facility_id').fetchall())
+
     def test_failed_public_provider_reaches_real_crawl_guard_without_cache_writes(self):
         for payload in (
             {'facilities': {}, 'availability': {}, 'partial_failure': True},
