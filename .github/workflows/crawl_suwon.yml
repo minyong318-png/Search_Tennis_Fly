@@ -2,6 +2,11 @@ name: Crawl Suwon & Notify
 
 on:
   workflow_dispatch:
+    inputs:
+      probe_only:
+        description: Verify the public Suwon calendar without writing data or sending alerts
+        type: boolean
+        default: false
 
 concurrency:
   group: tennis-crawl-suwon
@@ -15,12 +20,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Connect to Tailscale
-        uses: tailscale/github-action@v4
-        with:
-          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
-          ping: 100.120.193.30
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -31,11 +30,23 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Verify direct Suwon calendar access
+        if: ${{ inputs.probe_only }}
+        run: |
+          python - <<'PY'
+          from crawl_suwon import crawl_suwon
+
+          days = crawl_suwon()['availability']['mpsports']
+          if not days:
+              raise SystemExit('No dates parsed from the public Suwon calendar')
+          print(f'Direct calendar access verified: {len(days)} dates parsed')
+          PY
+
       - name: Run refresh (Suwon)
+        if: ${{ !inputs.probe_only }}
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           RUN_TARGET: "suwon"
-          CRAWL_TAILSCALE_EXIT_NODE: "100.120.193.30"
           VAPID_PUBLIC_KEY: ${{ secrets.VAPID_PUBLIC_KEY }}
           VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
           VAPID_SUBJECT: ${{ secrets.VAPID_SUBJECT }}
