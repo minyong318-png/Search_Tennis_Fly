@@ -14,33 +14,48 @@ concurrency:
 
 jobs:
   run:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Windows, X64, tennis-local]
+    defaults:
+      run:
+        shell: powershell
     timeout-minutes: 10
 
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-          cache: "pip"
+          persist-credentials: false
+
+      - name: Select Python
+        run: |
+          $python = "$env:LOCALAPPDATA\Programs\Python\Python311\python.exe"
+          if (-not (Test-Path $python)) {
+            $python = (Get-Command python -ErrorAction Stop).Source
+          }
+          & $python --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "SUWON_PYTHON=$python" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Install deps
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          if ('${{ inputs.probe_only }}' -eq 'true') {
+            & $env:SUWON_PYTHON -m pip install requests
+          } else {
+            & $env:SUWON_PYTHON -m pip install -r requirements.txt
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify direct Suwon calendar access
         if: ${{ inputs.probe_only }}
         run: |
-          python - <<'PY'
+          @'
           from crawl_suwon import crawl_suwon
 
           days = crawl_suwon()['availability']['mpsports']
           if not days:
               raise SystemExit('No dates parsed from the public Suwon calendar')
           print(f'Direct calendar access verified: {len(days)} dates parsed')
-          PY
+          '@ | & $env:SUWON_PYTHON -B -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run refresh (Suwon)
         if: ${{ !inputs.probe_only }}
@@ -51,4 +66,5 @@ jobs:
           VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
           VAPID_SUBJECT: ${{ secrets.VAPID_SUBJECT }}
         run: |
-          python refresh_and_notify.py
+          & $env:SUWON_PYTHON -B refresh_and_notify.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
