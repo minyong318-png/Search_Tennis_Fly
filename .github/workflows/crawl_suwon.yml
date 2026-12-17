@@ -9,7 +9,7 @@ on:
         default: false
 
 concurrency:
-  group: tennis-crawl-suwon
+  group: ${{ inputs.probe_only && 'tennis-probe-suwon' || 'tennis-crawl-suwon' }}
   cancel-in-progress: false
 
 jobs:
